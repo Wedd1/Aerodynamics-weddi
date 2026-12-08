@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aero Simulator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="2D potential flow simulator: draw any shape, set wind speed and angle, see velocity, pressure, streamlines and lift.">
+<style>
+:root{--bg:#fff;--fg:#16191d;--mut:#6a7380;--ln:#d9dde3;--ac:#0b6bcb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+main{display:grid;min-height:100dvh}
+@media(min-width:860px){main{grid-template-columns:1fr 310px;height:100dvh}aside{overflow:auto}#stage{height:auto!important}}
+#stage{height:56dvh;min-height:300px;border-bottom:1px solid var(--ln)}
+@media(min-width:860px){#stage{border-bottom:0;border-right:1px solid var(--ln)}}
+canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+aside{padding-bottom:env(safe-area-inset-bottom)}
+header{padding:12px 14px;display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--ln)}
+header b{font-size:14px}header span{color:var(--mut);font-size:12px}
+section{padding:12px 14px;border-bottom:1px solid var(--ln);display:grid;gap:10px}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+.f{grid-template-columns:1fr 1fr}
+button,select,input{font:inherit;color:var(--fg);background:transparent;border:1px solid var(--ln);border-radius:2px;padding:7px 10px;min-height:34px}
+button{cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+button:hover{border-color:var(--ac)}
+button.p{border-color:var(--ac);color:var(--ac)}
+button:active{background:#dbe9fa;border-color:var(--ac);color:var(--ac)}
+button.on{background:var(--ac);border-color:var(--ac);color:#fff}
+:focus-visible{outline:1px solid var(--ac);outline-offset:1px}
+label{display:grid;gap:3px;color:var(--mut);font-size:12px}
+label.c{display:flex;align-items:center;gap:8px;grid-column:1/-1}
+input[type=number],select{width:100%}
+input[type=range]{grid-column:1/-1;padding:0;accent-color:var(--ac)}
+input[type=checkbox]{min-height:0;width:15px;height:15px;accent-color:var(--ac)}
+select option{background:#fff}
+#st{color:var(--ac);min-height:20px}
+#bar{height:8px;direction:ltr}
+.lab{display:flex;justify-content:space-between;color:var(--mut);font-size:12px;direction:ltr}
+dl{margin:0;display:grid;grid-template-columns:1fr auto;gap:3px 12px}
+dt{color:var(--mut)}dd{margin:0;text-align:right}
+#note{margin:0;padding:12px 14px;color:var(--mut);font-size:12px}
+[hidden]{display:none!important}
+input[type=file]{display:none}
+</style>
+</head>
+<body>
+<main>
+<div id="stage"><canvas id="cv"></canvas></div>
+<aside>
+  <header><b>Aero Simulator</b><span>2D potential flow</span></header>
+  <section>
+    <div id="st"></div>
+    <div class="row">
+      <button class="p" id="run">Simulate</button><button id="close">Close shape</button><button id="undo">Undo</button><button id="clear">Clear</button>
+    </div>
+    <select id="pre"><option value="">Preset shape…</option>
+      <optgroup label="Airfoils"><option value="airfoil">NACA 0012</option><option value="naca2412">NACA 2412 (cambered)</option><option value="naca0025">NACA 0025 (thick)</option><option value="plate">Thin plate</option></optgroup>
+      <optgroup label="Bodies"><option value="circle">Circle</option><option value="ellipse">Ellipse</option><option value="square">Square</option><option value="diamond">Diamond</option><option value="triangle">Triangle</option><option value="hexagon">Hexagon</option><option value="wedge">Wedge</option><option value="dome">Semicircle</option><option value="car">Car profile</option></optgroup>
+    </select>
+  </section>
+  <section class="f">
+    <label>Wind speed (m/s)<input id="sp" type="number" value="20" min="0.1" step="1"></label>
+    <label>Wind angle (deg)<input id="anv" type="number" value="5" min="-180" max="180" step="1"></label>
+    <input id="an" type="range" min="-180" max="180" step="1" value="5" aria-label="Wind angle">
+    <label class="c"><input id="ku" type="checkbox" checked>Kutta condition (lift)</label>
+  </section>
+  <section class="f">
+    <label style="grid-column:1/-1">Field<select id="md"><option value="v">Velocity</option><option value="c">Pressure (Cp)</option></select></label>
+    <label class="c"><input id="ln" type="checkbox" checked>Streamlines</label>
+    <label class="c"><input id="pt" type="checkbox" checked>Flow particles</label>
+  </section>
+  <section id="lg" hidden><div class="lab"><span id="lt"></span></div><div id="bar"></div><div class="lab"><span id="lo"></span><span id="hi"></span></div></section>
+  <section id="rs" hidden><dl id="dl"></dl></section>
+  <section class="row">
+    <button id="png">PNG</button><button id="sv">Save JSON</button><button id="ld">Load JSON</button><input id="file" type="file" accept=".json,application/json">
+  </section>
+  <p id="note">Inviscid, incompressible source-vortex panel model. A Kutta condition is applied at a sharp trailing edge downwind of the body. No viscosity, separation or drag. Educational, not validated CFD.</p>
+</aside>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const M={sReady:"Draw a closed body or pick a preset.",sPts:"Keep adding points, then Close shape.",sClosed:"Shape closed. Press Simulate.",
+sComp:"Computing…",sNeed3:"Add at least 3 points.",sCross:"Shape crosses itself. Undo or Clear.",sArea:"Shape area is too small.",
+sSpeed:"Speed must be positive.",sBad:"Invalid file.",sLocked:"Shape is closed. Undo to edit or Clear to restart.",sSing:"Solver failed. Try a simpler shape."};
+const setStatus=k=>{$("st").textContent=M[k]||k};
+const MONO="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+
+/* ---------- state ---------- */
+const cv=$("cv"),ctx=cv.getContext("2d");
+let pts=[],raw=[],closed=false,res=null,W=0,H=0,dpr=1,down=false,timer=0,raf=0,parts=[];
+let view={cx:0,cy:0,s:60};
+const X=x=>W/2+(x-view.cx)*view.s,Y=y=>H/2-(y-view.cy)*view.s;
+const wx=p=>(p-W/2)/view.s+view.cx,wy=p=>(H/2-p)/view.s+view.cy;
+const drawView=()=>{view={cx:0,cy:0,s:Math.min(W/6,H/4.5)}};
+
+/* ---------- colormap (turbo approximation) ---------- */
+function turbo(t){t=Math.max(0,Math.min(1,t));
+ const r=.13572138+t*(4.6153926+t*(-42.66032258+t*(132.13108234+t*(-152.94239396+t*59.28637943))));
+ const g=.09140261+t*(2.19418839+t*(4.84296658+t*(-14.18503333+t*(4.27729857+t*2.82956604))));
+ const b=.1066733+t*(12.64194608+t*(-60.58204836+t*(110.36276771+t*(-89.90310912+t*27.34824973))));
+ return[r,g,b].map(c=>Math.max(0,Math.min(255,Math.round(c*255))))}
+const LUT=Array.from({length:256},(_,i)=>turbo(i/255));
+const idx=(v,lo,hi)=>Math.max(0,Math.min(255,Math.round(255*(v-lo)/((hi-lo)||1))));
+const rgb=(v,lo,hi)=>{const c=LUT[idx(v,lo,hi)];return`rgb(${c[0]},${c[1]},${c[2]})`};
+
+/* ---------- geometry ---------- */
+const MAXV=160,NPAN=100;
+const area=p=>{let a=0;for(let i=0;i<p.length;i++){const q=p[(i+1)%p.length];a+=p[i][0]*q[1]-q[0]*p[i][1]}return a/2};
+function segX(a,b,c,d){const o=(p,q,r)=>(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+ return o(a,b,c)*o(a,b,d)<0&&o(c,d,a)*o(c,d,b)<0}
+function selfX(p){const n=p.length;for(let i=0;i<n;i++)for(let j=i+2;j<n;j++){if(i===0&&j===n-1)continue;
+ if(segX(p[i],p[(i+1)%n],p[j],p[(j+1)%n]))return true}return false}
+function resample(p,m){const c=p.concat([p[0]]),cum=[0];
+ for(let i=1;i<c.length;i++)cum.push(cum[i-1]+Math.hypot(c[i][0]-c[i-1][0],c[i][1]-c[i-1][1]));
+ const per=cum[cum.length-1],o=[];let k=0;
+ for(let i=0;i<m;i++){const t=per*i/m;while(cum[k+1]<t)k++;const f=(t-cum[k])/((cum[k+1]-cum[k])||1);
+  o.push([c[k][0]+(c[k+1][0]-c[k][0])*f,c[k][1]+(c[k+1][1]-c[k][1])*f])}return o}
+/* Validates, orients CCW, keeps every corner, only subdivides long edges. */
+function clean(r){
+ let p=[];for(const q of r){const l=p[p.length-1];if(!l||Math.hypot(q[0]-l[0],q[1]-l[1])>1e-6)p.push([q[0],q[1]])}
+ if(p.length>2&&Math.hypot(p[0][0]-p[p.length-1][0],p[0][1]-p[p.length-1][1])<1e-6)p.pop();
+ if(p.length<3)throw new Error("sNeed3");
+ if(selfX(p))throw new Error("sCross");
+ const a=area(p);if(Math.abs(a)<1e-5)throw new Error("sArea");
+ if(a<0)p.reverse();
+ if(p.length>MAXV)p=resample(p,MAXV);
+ let per=0;for(let i=0;i<p.length;i++){const q=p[(i+1)%p.length];per+=Math.hypot(q[0]-p[i][0],q[1]-p[i][1])}
+ const hmax=1.6*per/NPAN,o=[];
+ for(let i=0;i<p.length;i++){const q=p[(i+1)%p.length],l=Math.hypot(q[0]-p[i][0],q[1]-p[i][1]),k=Math.max(1,Math.ceil(l/hmax));
+  for(let j=0;j<k;j++)o.push([p[i][0]+(q[0]-p[i][0])*j/k,p[i][1]+(q[1]-p[i][1])*j/k])}
+ return o}
+
+/* ---------- solver: source + vortex panels (Hess-Smith) with Kutta condition ----------
+   Unknowns: constant source strength per panel + one common vortex strength (CCW positive).
+   Normal no-penetration at every panel midpoint; Kutta at a sharp downwind trailing edge. */
+const K4=1/(4*Math.PI),K2=1/(2*Math.PI);
+let n=0,PX,PY,TX,TY,L,MX,MY,S,G=0,At,Bt,UX=0,UY=0,FU=0,FV=0,SU=0,SV=0;
+function panels(){n=pts.length;PX=new Float64Array(n);PY=new Float64Array(n);TX=new Float64Array(n);TY=new Float64Array(n);
+ L=new Float64Array(n);MX=new Float64Array(n);MY=new Float64Array(n);
+ for(let i=0;i<n;i++){const q=pts[(i+1)%n],dx=q[0]-pts[i][0],dy=q[1]-pts[i][1],l=Math.hypot(dx,dy);
+  PX[i]=pts[i][0];PY[i]=pts[i][1];L[i]=l;TX[i]=dx/l;TY[i]=dy/l;MX[i]=PX[i]+dx/2;MY[i]=PY[i]+dy/2}}
+function gauss(A,b,m){for(let c=0;c<m;c++){let q=c;for(let r=c+1;r<m;r++)if(Math.abs(A[r*m+c])>Math.abs(A[q*m+c]))q=r;
+ if(q!==c){for(let k=0;k<m;k++){const t=A[c*m+k];A[c*m+k]=A[q*m+k];A[q*m+k]=t}const t=b[c];b[c]=b[q];b[q]=t}
+ const d=A[c*m+c];if(Math.abs(d)<1e-14)throw new Error("sSing");
+ for(let r=c+1;r<m;r++){const f=A[r*m+c]/d;if(f){for(let k=c;k<m;k++)A[r*m+k]-=f*A[c*m+k];b[r]-=f*b[c]}}}
+ for(let r=m-1;r>=0;r--){let s=b[r];for(let k=r+1;k<m;k++)s-=A[r*m+k]*b[k];b[r]=s/A[r*m+r]}return b}
+function findTE(cx,cy,wxd,wyd){let te=-1,best=50*Math.PI/180;
+ for(let i=0;i<n;i++){const p=(i+n-1)%n,ia=Math.PI-Math.atan2(TX[p]*TY[i]-TY[p]*TX[i],TX[p]*TX[i]+TY[p]*TY[i]);
+  if(ia<best&&(PX[i]-cx)*wxd+(PY[i]-cy)*wyd>0){best=ia;te=i}}return te}
+function solve(speed,ang,te){
+ const a=ang*Math.PI/180;UX=speed*Math.cos(a);UY=speed*Math.sin(a);
+ const m=n+1,A=new Float64Array(m*m),b=new Float64Array(m);At=new Float64Array(n*n);Bt=new Float64Array(n);
+ for(let i=0;i<n;i++){const nx=TY[i],ny=-TX[i];b[i]=-(UX*nx+UY*ny);Bt[i]=.5;let bn=0;
+  for(let j=0;j<n;j++){if(i===j){A[i*m+j]=.5;continue}
+   const dx=MX[i]-PX[j],dy=MY[i]-PY[j],tx=TX[j],ty=TY[j],s=dx*tx+dy*ty,h=dx*ty-dy*tx,s2=s-L[j];
+   const us=K4*Math.log((s*s+h*h+1e-14)/(s2*s2+h*h+1e-14)),uh=K2*Math.atan2(h*L[j],s*s2+h*h);
+   const u=us*tx+uh*ty,v=us*ty-uh*tx;          /* unit source velocity */
+   const ux=uh*tx-us*ty,vy=uh*ty+us*tx;        /* unit vortex velocity */
+   A[i*m+j]=u*nx+v*ny;At[i*n+j]=u*TX[i]+v*TY[i];
+   bn+=ux*nx+vy*ny;Bt[i]+=ux*TX[i]+vy*TY[i]}
+  A[i*m+n]=bn}
+ if(te>=0){const p=(te+n-1)%n;
+  for(let j=0;j<n;j++)A[n*m+j]=At[p*n+j]+At[te*n+j];
+  A[n*m+n]=Bt[p]+Bt[te];b[n]=-(UX*(TX[p]+TX[te])+UY*(TY[p]+TY[te]))}
+ else{A[n*m+n]=1;b[n]=0}
+ S=gauss(A,b,m);G=S[n]}
+function field(x,y){let u=UX,v=UY;
+ for(let j=0;j<n;j++){const dx=x-PX[j],dy=y-PY[j],tx=TX[j],ty=TY[j],s=dx*tx+dy*ty,h=dx*ty-dy*tx,s2=s-L[j];
+  const us=K4*Math.log((s*s+h*h+1e-14)/(s2*s2+h*h+1e-14)),uh=K2*Math.atan2(h*L[j],s*s2+h*h);
+  const c=S[j]*us+G*uh,d=S[j]*uh-G*us;u+=c*tx+d*ty;v+=c*ty-d*tx}
+ FU=u;FV=v}
+function inside(x,y){let c=false;for(let i=0,j=n-1;i<n;j=i++)
+ if((PY[i]>y)!==(PY[j]>y)&&x<(PX[j]-PX[i])*(y-PY[i])/(PY[j]-PY[i])+PX[i])c=!c;return c}
+function dir(x,y,o){field(x,y);const m=Math.hypot(FU,FV)+1e-12;o[0]=FU/m;o[1]=FV/m}
+
+function compute(speed,ang,useK){
+ let a0=1e9,a1=-1e9,b0=1e9,b1=-1e9;
+ for(const p of pts){a0=Math.min(a0,p[0]);a1=Math.max(a1,p[0]);b0=Math.min(b0,p[1]);b1=Math.max(b1,p[1])}
+ const bw=a1-a0,bh=b1-b0,sp=Math.max(bw,bh);
+ view={cx:(a0+a1)/2,cy:(b0+b1)/2,s:Math.min(W/(Math.max(bw,.3*sp)*2.6),H/(Math.max(bh,.3*sp)*2.6))};
+ panels();
+ const ar=ang*Math.PI/180,ca=Math.cos(ar),sa=Math.sin(ar);
+ const te=useK?findTE((a0+a1)/2,(b0+b1)/2,ca,sa):-1;
+ solve(speed,ang,te);
+ const x0=wx(0),x1=wx(W),y1=wy(0),y0=wy(H);
+ const cell=Math.max(3,Math.sqrt(W*H/45000)),gx=Math.ceil(W/cell),gy=Math.ceil(H/cell),dw=(x1-x0)/gx,dh=(y1-y0)/gy;
+ const spd=new Float32Array(gx*gy),U=new Float32Array(gx*gy),V=new Float32Array(gx*gy);let vmin=1e9,vmax=0;
+ for(let j=0;j<gy;j++)for(let i=0;i<gx;i++){const x=x0+(i+.5)*dw,y=y1-(j+.5)*dh,k=j*gx+i;
+  if(inside(x,y)){spd[k]=U[k]=V[k]=NaN}
+  else{field(x,y);U[k]=FU;V[k]=FV;const v=Math.hypot(FU,FV);spd[k]=v;if(v<vmin)vmin=v;if(v>vmax)vmax=v}}
+ /* surface speed, Cp, pressure-integrated forces */
+ const sv=new Float64Array(n);let fl=0,fd=0,gsum=0;
+ for(let i=0;i<n;i++){let vt=UX*TX[i]+UY*TY[i]+Bt[i]*G;for(let j=0;j<n;j++)vt+=At[i*n+j]*S[j];
+  sv[i]=Math.abs(vt);if(sv[i]>vmax)vmax=sv[i];if(sv[i]<vmin)vmin=sv[i];
+  const cp=1-(vt/speed)**2,nx=TY[i],ny=-TX[i];
+  fl+=-cp*(-nx*sa+ny*ca)*L[i];fd+=-cp*(nx*ca+ny*sa)*L[i];gsum+=L[i]}
+ let c;
+ if(te>=0){c=0;for(let i=0;i<n;i++)c=Math.max(c,Math.hypot(PX[i]-PX[te],PY[i]-PY[te]))}
+ else{let lo=1e9,hi=-1e9;for(let i=0;i<n;i++){const d=PX[i]*ca+PY[i]*sa;lo=Math.min(lo,d);hi=Math.max(hi,d)}c=hi-lo}
+ /* streamlines: RK4 from the inflow edges of the view */
+ const lines=[],sd=[],step=cell/view.s*.9,spacing=14/view.s;
+ const edge=(ax,ay,bx,by)=>{const len=Math.hypot(bx-ax,by-ay),k=Math.max(2,Math.round(len/spacing));
+  for(let i=0;i<k;i++){const t=(i+.5)/k;sd.push([ax+(bx-ax)*t,ay+(by-ay)*t])}};
+ if(ca>1e-9)edge(x0,y0,x0,y1);if(ca<-1e-9)edge(x1,y0,x1,y1);
+ if(sa>1e-9)edge(x0,y0,x1,y0);if(sa<-1e-9)edge(x0,y1,x1,y1);
+ const k1=[0,0],k2=[0,0],k3=[0,0],k4=[0,0];
+ for(const s of sd){let x=s[0],y=s[1];const l=[x,y];
+  for(let k=0;k<4000;k++){
+   dir(x,y,k1);dir(x+step/2*k1[0],y+step/2*k1[1],k2);dir(x+step/2*k2[0],y+step/2*k2[1],k3);dir(x+step*k3[0],y+step*k3[1],k4);
+   x+=step/6*(k1[0]+2*k2[0]+2*k3[0]+k4[0]);y+=step/6*(k1[1]+2*k2[1]+2*k3[1]+k4[1]);
+   if(x<x0||x>x1||y<y0||y>y1||inside(x,y))break;l.push(x,y)}
+  if(l.length>4)lines.push(l)}
+ const tg=document.createElement("canvas");tg.width=cv.width;tg.height=cv.height;tg.getContext("2d").setTransform(dpr,0,0,dpr,0,0);
+ res={gx,gy,spd,U,V,x0,x1,y0,y1,dw,dh,sv,lines,speed,ang,vmin,vmax,cpmin:1-(vmax/speed)**2,cpmax:1-(vmin/speed)**2,
+  q:.5*1.225*speed*speed,te,cl:fl/c,cd:fd/c,gam:G*gsum,c,re:1.225*speed*c/1.81e-5,tg};
+ buildImage();initParts()}
+
+/* ---------- rendering ---------- */
+const isCp=()=>$("md").value==="c";
+const range=()=>isCp()?[res.cpmin,res.cpmax]:[res.vmin,res.vmax];
+const val=v=>isCp()?1-(v/res.speed)**2:v;
+function buildImage(){const r=res,[lo,hi]=range(),c=r.cvs||(r.cvs=document.createElement("canvas"));
+ c.width=r.gx;c.height=r.gy;const g=c.getContext("2d"),im=g.createImageData(r.gx,r.gy);
+ for(let k=0;k<r.spd.length;k++){const v=r.spd[k];if(v!==v)continue;const col=LUT[idx(val(v),lo,hi)];
+  im.data[4*k]=col[0];im.data[4*k+1]=col[1];im.data[4*k+2]=col[2];im.data[4*k+3]=255}
+ g.putImageData(im,0,0)}
+function legend(){$("lg").hidden=$("rs").hidden=!res;if(!res)return;
+ const[lo,hi]=range(),r=res;$("lt").textContent=isCp()?"Cp":"Velocity (m/s)";$("lo").textContent=lo.toFixed(2);$("hi").textContent=hi.toFixed(2);
+ const rows=[["Max velocity",r.vmax.toFixed(2)+" m/s"],["Cp min / max",r.cpmin.toFixed(2)+" / "+r.cpmax.toFixed(2)],
+  ["Dynamic pressure",r.q.toFixed(1)+" Pa"],["Lift coeff. Cl",r.cl.toFixed(3)],["Circulation",r.gam.toFixed(3)+" m²/s"],
+  ["Chord",r.c.toFixed(3)+" m"],["Re (reference)",r.re.toExponential(2)],["Kutta",r.te>=0?"applied":"none"],["Cd residual (ideal 0)",r.cd.toFixed(3)]];
+ $("dl").innerHTML=rows.map(x=>`<dt>${x[0]}</dt><dd>${x[1]}</dd>`).join("")}
+const NICE=[.01,.02,.05,.1,.2,.5,1,2,5,10,20,50,100];
+function overlay(){
+ const a=+$("an").value*Math.PI/180,dx=Math.cos(a)*20,dy=-Math.sin(a)*20,cx=34,cy=34,h=Math.atan2(dy,dx);
+ ctx.fillStyle="rgba(255,255,255,.88)";ctx.fillRect(8,8,214,52);
+ ctx.strokeStyle=ctx.fillStyle="#16191d";ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(cx-dx,cy-dy);ctx.lineTo(cx+dx,cy+dy);ctx.stroke();
+ ctx.beginPath();ctx.moveTo(cx+dx,cy+dy);ctx.lineTo(cx+dx-8*Math.cos(h-.4),cy+dy-8*Math.sin(h-.4));ctx.lineTo(cx+dx-8*Math.cos(h+.4),cy+dy-8*Math.sin(h+.4));ctx.fill();
+ ctx.font="12px "+MONO;ctx.textAlign="left";ctx.fillText("wind "+$("sp").value+" m/s @ "+$("an").value+"°",64,38);
+ const m=NICE.find(v=>v*view.s>=70)||100;ctx.strokeStyle=ctx.fillStyle=res?"#fff":"#6a7380";ctx.lineWidth=2;
+ ctx.beginPath();ctx.moveTo(14,H-16);ctx.lineTo(14+m*view.s,H-16);ctx.stroke();ctx.fillText(m+" m",14,H-24)}
+function draw(){
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle="#fff";ctx.fillRect(0,0,W,H);
+ if(res){ctx.imageSmoothingEnabled=true;ctx.drawImage(res.cvs,0,0,W,H);
+  if($("ln").checked){ctx.strokeStyle="rgba(255,255,255,.4)";ctx.lineWidth=1;ctx.beginPath();
+   for(const l of res.lines){ctx.moveTo(X(l[0]),Y(l[1]));for(let i=2;i<l.length;i+=2)ctx.lineTo(X(l[i]),Y(l[i+1]))}ctx.stroke()}
+  if($("pt").checked)ctx.drawImage(res.tg,0,0,W,H)}
+ else{const g=NICE.find(v=>v*view.s>=40)||100;ctx.strokeStyle="#e6e9ee";ctx.lineWidth=1;ctx.beginPath();
+  for(let x=Math.ceil(wx(0)/g)*g;x<=wx(W);x+=g){ctx.moveTo(X(x),0);ctx.lineTo(X(x),H)}
+  for(let y=Math.ceil(wy(H)/g)*g;y<=wy(0);y+=g){ctx.moveTo(0,Y(y));ctx.lineTo(W,Y(y))}ctx.stroke()}
+ if(pts.length){ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])));
+  if(closed){ctx.closePath();ctx.fillStyle=res?"#16191d":"rgba(11,107,203,.12)";ctx.fill()}
+  ctx.strokeStyle="#0b6bcb";ctx.lineWidth=1.5;ctx.lineJoin="round";ctx.stroke();
+  if(res&&closed){const[lo,hi]=range();ctx.lineWidth=4;ctx.lineCap="round";
+   for(let i=0;i<pts.length;i++){const q=pts[(i+1)%pts.length];ctx.strokeStyle=rgb(val(res.sv[i]),lo,hi);
+    ctx.beginPath();ctx.moveTo(X(pts[i][0]),Y(pts[i][1]));ctx.lineTo(X(q[0]),Y(q[1]));ctx.stroke()}ctx.lineCap="butt";
+   if(res.te>=0){ctx.strokeStyle="#fff";ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(X(PX[res.te]),Y(PY[res.te]),6,0,7);ctx.stroke()}}
+  if(!closed){ctx.setLineDash([5,5]);ctx.beginPath();ctx.moveTo(X(pts[pts.length-1][0]),Y(pts[pts.length-1][1]));
+   ctx.lineTo(X(pts[0][0]),Y(pts[0][1]));ctx.strokeStyle="rgba(11,107,203,.5)";ctx.lineWidth=1;ctx.stroke();ctx.setLineDash([]);
+   pts.forEach((p,i)=>{ctx.beginPath();ctx.arc(X(p[0]),Y(p[1]),i?3:6,0,7);ctx.fillStyle=i?"#0b6bcb":"#e8590c";ctx.fill()})}}
+ else{ctx.fillStyle="#6a7380";ctx.font="14px "+MONO;ctx.textAlign="center";
+  ["Tap to add points","Drag to draw freehand","Tap the first point to close"].forEach((t,i)=>ctx.fillText(t,W/2,H/2+i*22-22))}
+ overlay()}
+
+/* ---------- animated flow particles (advected through the solved velocity grid) ---------- */
+function sample(x,y){const r=res,fx=(x-r.x0)/r.dw-.5,fy=(r.y1-y)/r.dh-.5,i=Math.floor(fx),j=Math.floor(fy);
+ if(i<0||j<0||i>=r.gx-1||j>=r.gy-1)return false;
+ const tx=fx-i,ty=fy-j,k=j*r.gx+i,g=r.gx,U=r.U,V=r.V;
+ if(U[k]!==U[k]||U[k+1]!==U[k+1]||U[k+g]!==U[k+g]||U[k+g+1]!==U[k+g+1])return false;
+ SU=(U[k]*(1-tx)+U[k+1]*tx)*(1-ty)+(U[k+g]*(1-tx)+U[k+g+1]*tx)*ty;
+ SV=(V[k]*(1-tx)+V[k+1]*tx)*(1-ty)+(V[k+g]*(1-tx)+V[k+g+1]*tx)*ty;return true}
+function spawn(p){p.x=res.x0+Math.random()*(res.x1-res.x0);p.y=res.y0+Math.random()*(res.y1-res.y0);p.a=40+Math.random()*120;return p}
+function initParts(){parts=Array.from({length:Math.min(3500,Math.round(W*H/130))},()=>spawn({}));kick()}
+function frame(){raf=0;if(!res||!$("pt").checked)return;
+ const t=res.tg.getContext("2d");t.globalCompositeOperation="destination-out";t.fillStyle="rgba(0,0,0,.1)";t.fillRect(0,0,W,H);
+ t.globalCompositeOperation="source-over";t.strokeStyle="rgba(255,255,255,.85)";t.lineWidth=1;t.beginPath();
+ const k=1.7/(res.speed*view.s);
+ for(const p of parts){if(!sample(p.x,p.y)||--p.a<0){spawn(p);continue}
+  const nx=p.x+SU*k,ny=p.y+SV*k;t.moveTo(X(p.x),Y(p.y));t.lineTo(X(nx),Y(ny));p.x=nx;p.y=ny}
+ t.stroke();draw();raf=requestAnimationFrame(frame)}
+function kick(){if(!raf&&res&&$("pt").checked)raf=requestAnimationFrame(frame)}
+
+/* ---------- actions ---------- */
+function closeShape(){try{raw=pts.slice();pts=clean(pts);closed=true;setStatus("sClosed");draw();return true}
+ catch(e){pts=raw.length?raw:pts;setStatus(e.message);return false}}
+function simulate(){
+ if(!closed&&!closeShape())return;
+ const speed=+$("sp").value;if(!(speed>0)){setStatus("sSpeed");return}
+ setStatus("sComp");clearTimeout(timer);
+ timer=setTimeout(()=>{try{compute(speed,+$("an").value,$("ku").checked);draw();legend();
+  setStatus(res.te>=0?"Done. Kutta applied at the trailing edge.":"Done. No sharp trailing edge, circulation is zero.")}
+  catch(e){res=null;setStatus(e.message)}},30)}
+function later(){if(res){clearTimeout(timer);timer=setTimeout(simulate,150)}else draw()}
+function clearAll(){pts=[];raw=[];closed=false;res=null;drawView();legend();setStatus("sReady");draw()}
+function undo(){if(closed){pts=raw.slice();closed=false;res=null;drawView();legend();setStatus("sPts")}
+ else{pts.pop();setStatus(pts.length?"sPts":"sReady")}draw()}
+const ring=(n,rx,ry,a0=0,a1=2*Math.PI)=>Array.from({length:n},(_,i)=>{const t=a0+(a1-a0)*i/(n-1+(a1-a0>6.28?1:0));return[rx*Math.cos(t),ry*Math.sin(t)]});
+const naca=(m,p,t)=>{const U=[],D=[],N=60;
+ for(let i=0;i<=N;i++){const x=(1-Math.cos(Math.PI*i/N))/2,yt=5*t*(.2969*Math.sqrt(x)-.126*x-.3516*x*x+.2843*x**3-.1036*x**4);
+  let yc=0,dy=0;if(m){if(x<p){yc=m/(p*p)*(2*p*x-x*x);dy=2*m/(p*p)*(p-x)}else{yc=m/((1-p)**2)*(1-2*p+2*p*x-x*x);dy=2*m/((1-p)**2)*(p-x)}}
+  const th=Math.atan(dy),c=Math.cos(th),sn=Math.sin(th);U.push([x-yt*sn,yc+yt*c]);D.push([x+yt*sn,yc-yt*c])}
+ return U.slice().reverse().concat(D.slice(1)).map(q=>[q[0]*2-1,q[1]*2])};
+const PRE={
+ airfoil:()=>naca(0,.4,.12),naca2412:()=>naca(.02,.4,.12),naca0025:()=>naca(0,.4,.25),plate:()=>naca(0,.4,.03),
+ circle:()=>ring(72,.5,.5),ellipse:()=>ring(72,.7,.3),
+ square:()=>[[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]],
+ diamond:()=>[[-.7,0],[0,-.35],[.7,0],[0,.35]],
+ triangle:()=>[[.6,0],[-.3,.52],[-.3,-.52]],
+ hexagon:()=>ring(6,.5,.5),
+ wedge:()=>[[-.7,-.5],[.7,0],[-.7,.5]],
+ dome:()=>ring(40,.6,.6,0,Math.PI),
+ car:()=>[[-1,-.15],[1,-.15],[1,0],[.7,.08],[.3,.3],[-.35,.3],[-.8,.08],[-1,.05]]};
+function preset(k){if(!k)return;pts=PRE[k]();closed=false;res=null;drawView();if(closeShape())simulate()}
+function dl(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;
+ document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+
+/* ---------- events ---------- */
+function pos(e){const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]}
+function add(px,py){pts.push([wx(px),wy(py)]);setStatus("sPts");draw()}
+cv.addEventListener("pointerdown",e=>{if(closed){setStatus("sLocked");return}
+ const[px,py]=pos(e);cv.setPointerCapture(e.pointerId);
+ if(pts.length>=3&&Math.hypot(px-X(pts[0][0]),py-Y(pts[0][1]))<16){closeShape();return}
+ add(px,py);down=true});
+cv.addEventListener("pointermove",e=>{if(!down)return;const[px,py]=pos(e),l=pts[pts.length-1];
+ if(Math.hypot(px-X(l[0]),py-Y(l[1]))>=10)add(px,py)});
+["pointerup","pointercancel"].forEach(t=>cv.addEventListener(t,()=>{down=false}));
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b||!b.parentElement.classList.contains("row"))return;
+ b.parentElement.querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b))});
+$("run").onclick=simulate;$("close").onclick=closeShape;$("undo").onclick=undo;$("clear").onclick=clearAll;
+$("pre").onchange=e=>{preset(e.target.value);e.target.value=""};
+$("sp").oninput=later;
+$("an").oninput=e=>{$("anv").value=e.target.value;later()};
+$("anv").oninput=e=>{let v=Math.max(-180,Math.min(180,+e.target.value||0));$("an").value=v;later()};
+$("ku").onchange=later;
+$("md").onchange=()=>{if(res){buildImage();legend();draw()}};
+$("ln").onchange=draw;$("pt").onchange=()=>{if(res){res.tg.getContext("2d").clearRect(0,0,W,H);kick()}draw()};
+$("png").onclick=()=>cv.toBlob(b=>dl(b,"aero-simulator.png"));
+$("sv").onclick=()=>{if(!closed){setStatus("sClosed");return}
+ dl(new Blob([JSON.stringify({units:"m",points:pts},null,2)],{type:"application/json"}),"geometry.json")};
+$("ld").onclick=()=>$("file").click();
+$("file").onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();
+ r.onload=()=>{try{const d=JSON.parse(r.result).points;
+  if(!Array.isArray(d)||!d.every(p=>Array.isArray(p)&&isFinite(p[0])&&isFinite(p[1])))throw 0;
+  pts=d.map(p=>[+p[0],+p[1]]);closed=false;res=null;drawView();if(closeShape())simulate()}catch(_){setStatus("sBad")}};
+ r.readAsText(f);e.target.value=""};
+addEventListener("keydown",e=>{if(/INPUT|SELECT/.test(document.activeElement.tagName))return;
+ const k=e.key.toLowerCase();if(k==="enter")closeShape();else if(k==="r")simulate();else if(k==="c")clearAll();else if(k==="z")undo()});
+$("bar").style.background="linear-gradient(90deg,"+Array.from({length:9},(_,i)=>rgb(i,0,8)).join(",")+")";
+if(matchMedia("(prefers-reduced-motion: reduce)").matches)$("pt").checked=false;
+setStatus("sReady");
+
+let first=true;
+new ResizeObserver(()=>{const r=cv.getBoundingClientRect();if(!r.width||!r.height)return;
+ dpr=window.devicePixelRatio||1;W=r.width;H=r.height;cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);
+ if(first){first=false;preset("airfoil")}
+ else if(res){clearTimeout(timer);timer=setTimeout(simulate,250);draw()}
+ else{if(!closed&&!pts.length)drawView();draw()}}).observe($("stage"));
+</script>
+</body>
+</html>
